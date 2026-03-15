@@ -1,0 +1,179 @@
+#!/bin/bash
+
+set -Eeuo pipefail
+
+WEBAPPS_DIR="$HOME/.local/share/webapps"
+DESKTOP_DIR="$HOME/.local/share/applications"
+
+usage() {
+  echo "Usage: $0 <command> [options]"
+  echo
+  echo "Commands:"
+  echo "  install           Install a webapp"
+  echo "  remove            Remove a webapp"
+  echo "  list              List installed webapps"
+  echo "  help              Show this message"
+}
+
+normalize() {
+  local value
+
+  value=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '-')
+  value=${value##-}
+  value=${value%%-}
+  printf '%s\n' "$value"
+}
+
+valid_url() {
+  [[ "$1" =~ ^https?://[^[:space:]\"\'\\]+$ ]]
+}
+
+refresh_desktop_database() {
+  if command -v update-desktop-database &>/dev/null; then
+    update-desktop-database "$DESKTOP_DIR" &>/dev/null ||
+      echo "Warning: failed to refresh the desktop database" >&2
+  fi
+}
+
+detect_browser() {
+  if command -v chromium &>/dev/null; then
+    echo "chromium"
+  elif command -v chromium-browser &>/dev/null; then
+    echo "chromium-browser"
+  elif command -v google-chrome-stable &>/dev/null; then
+    echo "google-chrome-stable"
+  elif command -v google-chrome &>/dev/null; then
+    echo "google-chrome"
+  elif command -v brave &>/dev/null; then
+    echo "brave"
+  elif command -v brave-browser &>/dev/null; then
+    echo "brave-browser"
+  elif command -v firefox &>/dev/null; then
+    echo "firefox"
+  else
+    echo ""
+  fi
+}
+
+# COMMANDS
+case "${1:-help}" in
+  help)
+    usage
+    exit 0
+    ;;
+  
+  list)
+    echo "Installed webapps:"
+    if [[ -d "$WEBAPPS_DIR" ]]; then
+      for dir in "$WEBAPPS_DIR"/*; do
+        [[ -d "$dir" ]] || continue
+        echo "  - $(basename "$dir")"
+      done
+    else
+      echo "  (none)"
+    fi
+    exit 0
+    ;;
+  
+  install)
+    read -rp "Enter the application name: " APP_NAME
+    read -rp "Enter the application URL: " URL
+    read -rp "Enter the icon URL (PNG): " ICON_URL
+
+    [[ -n "$APP_NAME" && -n "$URL" && -n "$ICON_URL" ]] || {
+      echo "All fields are required"
+      exit 1
+    }
+
+    valid_url "$URL" || {
+      echo "The application URL must be a valid HTTP or HTTPS URL without quotes or backslashes"
+      exit 1
+    }
+
+    valid_url "$ICON_URL" || {
+      echo "The icon URL must be a valid HTTP or HTTPS URL without quotes or backslashes"
+      exit 1
+    }
+
+    APP_ID=$(normalize "$APP_NAME")
+    [[ -n "$APP_ID" ]] || {
+      echo "The application name must contain at least one letter or number"
+      exit 1
+    }
+
+    APP_DIR="$WEBAPPS_DIR/$APP_ID"
+    ICON_PATH="$APP_DIR/icon.png"
+    DESKTOP_FILE="$DESKTOP_DIR/$APP_ID.desktop"
+
+    BROWSER=$(detect_browser)
+    [[ -n "$BROWSER" ]] || { echo "No compatible browser found"; exit 1; }
+
+    mkdir -p "$DESKTOP_DIR"
+    APP_DIR_CREATED=false
+    if [[ ! -d "$APP_DIR" ]]; then
+      mkdir -p "$APP_DIR"
+      APP_DIR_CREATED=true
+    fi
+
+    # Download icon
+    TEMP_ICON="$APP_DIR/.icon.png.tmp.$$"
+    if ! curl -fL -- "$ICON_URL" -o "$TEMP_ICON" || [[ ! -s "$TEMP_ICON" ]]; then
+      rm -f -- "$TEMP_ICON"
+      if [[ "$APP_DIR_CREATED" == true ]]; then
+        rm -rf -- "$APP_DIR"
+      fi
+      echo "Error downloading icon"
+      exit 1
+    fi
+    mv -- "$TEMP_ICON" "$ICON_PATH"
+
+    if [[ "$BROWSER" == "firefox" ]]; then
+      EXEC="$BROWSER --new-window \"$URL\""
+    else
+      EXEC="$BROWSER --app=\"$URL\" --class=$APP_ID --user-data-dir=\"$APP_DIR\""
+    fi
+
+    # Create .desktop
+    cat > "$DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=$APP_NAME
+Exec=$EXEC
+Icon=$ICON_PATH
+Terminal=false
+Categories=Network;WebApp;
+EOF
+
+    chmod +x "$DESKTOP_FILE"
+    refresh_desktop_database
+    echo "Web App '$APP_NAME' created successfully"
+    ;;
+
+  remove)
+    read -rp "Enter the name of the application to remove: " APP_NAME
+    [[ -n "$APP_NAME" ]] || { echo "The application name is required"; exit 1; }
+
+    APP_ID=$(normalize "$APP_NAME")
+    [[ -n "$APP_ID" ]] || {
+      echo "The application name must contain at least one letter or number"
+      exit 1
+    }
+
+    APP_DIR="$WEBAPPS_DIR/$APP_ID"
+    DESKTOP_FILE="$DESKTOP_DIR/$APP_ID.desktop"
+
+    [[ -f "$DESKTOP_FILE" || -d "$APP_DIR" ]] || { echo "App '$APP_NAME' not found"; exit 1; }
+
+    rm -f "$DESKTOP_FILE"
+    rm -rf -- "$APP_DIR"
+    refresh_desktop_database
+    echo "Web App '$APP_NAME' removed successfully"
+    ;;
+
+  *)
+    echo "Unknown command: $1"
+    usage
+    exit 1
+    ;;
+esac
